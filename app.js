@@ -7,8 +7,8 @@
      Project URL と anon（または publishable）キーを入れてください
    ========================================================= */
 const CONFIG = {
-  SUPABASE_URL: 'https://dclgrltqcukguaovtydd.supabase.co',        // 例：'https://abcdefgh.supabase.co'
-  SUPABASE_ANON_KEY: 'sb_publishable_6gorTI5LY52v0X6PfM3iJQ_O3tuMv4z',   // 例：'eyJhbGciOi...' または 'sb_publishable_...'
+  SUPABASE_URL: 'https://fxigdmiracebpqffwgkz.supabase.co',        // 例：'https://abcdefgh.supabase.co'
+  SUPABASE_ANON_KEY: 'sb_publishable_d_c6eBtxvg4PCJXH0kB-LA_wpbzEliv',   // 例：'eyJhbGciOi...' または 'sb_publishable_...'
   TABLE: 'meal_evaluations',
 };
 
