@@ -19,10 +19,10 @@ const CONFIG = {
      single   … 単一選択
      multi    … 複数選択（exclusive は他と同時に選べない選択肢）
      text / date / textarea … 入力欄
-     timer    … 開始・終了時刻の記録
    optional: true … 任意項目（それ以外は必須）
    showIf   … 条件を満たすときだけ表示
-   otherText: true …「その他」を選ぶと記述欄を表示
+   ※「その他」で始まる選択肢（「その他」「その他・不明」など）がある設問は、
+     自動的に「その他」を選ぶと記述欄が出るようになります
    ========================================================= */
 const SECTIONS = [
   {
@@ -112,8 +112,6 @@ const SECTIONS = [
         options: ['食具を持ったまま止まる', '食具を置いて止まる', '周囲を見る・話しかける',
                   '目を閉じる・眠そうな様子', '席を立とうとする', 'その他'] },
 
-      { id: 'B7_time', type: 'timer', label: 'B7：食事時間の計測',
-        hint: '「今」を押すと現在時刻が入り、所要時間を自動で選びます' },
       { id: 'B7', type: 'single', label: 'B7：食事所要時間', compact: true,
         options: ['15分未満', '15〜30分', '30〜45分', '45分以上'] },
       { id: 'B7_factor', type: 'multi', label: 'B7：中断要因（複数選択可）', compact: true,
@@ -172,7 +170,16 @@ const SECTIONS = [
 const ITEMS = SECTIONS.flatMap(s => s.items);
 const ITEM_MAP = Object.fromEntries(ITEMS.map(i => [i.id, i]));
 const BASE_KEYS = ['subject_id', 'evaluator', 'eval_date', 'meal'];
-const TIMER_KEYS = ['B7_start', 'B7_end', 'B7_minutes'];
+
+// 「その他」で始まる選択肢を持つ設問に、記述欄を自動で付ける
+for (const item of ITEMS) {
+  if (!item.options) continue;
+  const other = item.options.map(normOpt).find(o => String(o.v).startsWith('その他'));
+  if (other) {
+    item.otherText = true;
+    item.otherValue = String(other.v);
+  }
+}
 
 const LS = {
   draft: 'mealEval.draft',
@@ -188,6 +195,7 @@ const FONT_LEVELS = [
 ];
 
 let ans = {};   // 現在の回答
+let justChanged = null;   // 直前に操作した設問（「その他」を選んだ直後に記述欄へカーソルを移すため）
 
 /* ---------- 小さな道具 ---------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -212,12 +220,13 @@ function hasValue(v) {
   return v !== undefined && v !== null && String(v).trim() !== '';
 }
 
-function includesOther(v) {
-  return Array.isArray(v) ? v.includes('その他') : v === 'その他';
+function includesOther(item, v) {
+  if (!item.otherValue) return false;
+  return Array.isArray(v) ? v.includes(item.otherValue) : v === item.otherValue;
 }
 
 function isVisible(item) { return !item.showIf || item.showIf(ans); }
-function isRequired(item) { return !item.optional && item.type !== 'timer'; }
+function isRequired(item) { return !item.optional; }
 
 function loadJSON(key, fallback) {
   try {
@@ -233,14 +242,6 @@ function saveJSON(key, value) {
 function today() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-function nowHHMM() {
-  const d = new Date();
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
-function toMin(hhmm) {
-  const m = /^(\d{1,2}):(\d{2})/.exec(hhmm || '');
-  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
 }
 function fmtDateTime(iso) {
   const d = new Date(iso);
@@ -272,7 +273,7 @@ function renderItem(item) {
   const wrap = el('fieldset', { class: 'q', 'data-id': item.id });
   const legend = el('legend', { class: 'q-label' }, item.label);
   if (isRequired(item)) legend.append(el('span', { class: 'req' }, '必須'));
-  else if (item.type !== 'timer') legend.append(el('span', { class: 'opt' }, '任意'));
+  else legend.append(el('span', { class: 'opt' }, '任意'));
   wrap.append(legend);
   if (item.hint) wrap.append(el('p', { class: 'q-hint' }, item.hint));
 
@@ -295,17 +296,16 @@ function renderItem(item) {
     case 'textarea':
       wrap.append(el('textarea', { class: 'text-input', name: item.id, 'aria-label': item.label }));
       break;
-    case 'timer':
-      wrap.append(renderTimer());
-      break;
   }
 
   if (item.otherText) {
-    wrap.append(el('input', {
+    const other = el('input', {
       type: 'text', class: 'text-input other-input', name: item.id + '_other',
-      placeholder: '「その他」の内容（任意）', autocomplete: 'off', hidden: true,
+      placeholder: '「その他」の内容を記入（任意）', autocomplete: 'off',
       'aria-label': item.label + ' その他の内容',
-    }));
+    });
+    other.style.display = 'none';   // CSSに左右されないよう style で出し入れする
+    wrap.append(other);
   }
   wrap.append(el('p', { class: 'q-error' }, '⚠ この項目が未回答です'));
   return wrap;
@@ -330,27 +330,6 @@ function renderChoices(item, kind) {
   return list;
 }
 
-function renderTimer() {
-  const box = el('div', { class: 'timer' });
-  box.innerHTML = `
-    <div class="timer-row">
-      <label for="B7_start">開始（食具を持った時点）</label>
-      <div class="timer-inputs">
-        <input type="time" id="B7_start" name="B7_start" class="text-input">
-        <button type="button" class="btn-now" data-now="B7_start">今</button>
-      </div>
-    </div>
-    <div class="timer-row">
-      <label for="B7_end">終了（食具を置いた時点）</label>
-      <div class="timer-inputs">
-        <input type="time" id="B7_end" name="B7_end" class="text-input">
-        <button type="button" class="btn-now" data-now="B7_end">今</button>
-      </div>
-    </div>
-    <p id="timerResult" class="timer-result"></p>`;
-  return box;
-}
-
 /* ---------- 回答 ⇔ 画面 ---------- */
 function setDomFromAns() {
   for (const input of $$('#evalForm input, #evalForm textarea')) {
@@ -366,7 +345,6 @@ function refreshAll() {
   syncChoiceClasses();
   updateOtherInputs();
   updateVisibility();
-  updateTimer(false);
   updateProgress();
 }
 
@@ -380,7 +358,11 @@ function updateOtherInputs() {
   for (const item of ITEMS) {
     if (!item.otherText) continue;
     const input = $(`#evalForm input[name="${item.id}_other"]`);
-    if (input) input.hidden = !includesOther(ans[item.id]);
+    if (!input) continue;
+    const show = includesOther(item, ans[item.id]);
+    const wasHidden = input.style.display === 'none';
+    input.style.display = show ? '' : 'none';
+    if (show && wasHidden && justChanged === item.id) input.focus();
   }
 }
 
@@ -414,43 +396,6 @@ function clearError(id) {
   if (wrap && hasValue(ans[id])) wrap.classList.remove('has-error');
 }
 
-/* ---------- 食事時間 ---------- */
-function timeCategory(min) {
-  if (min < 15) return '15分未満';
-  if (min < 30) return '15〜30分';
-  if (min < 45) return '30〜45分';
-  return '45分以上';
-}
-
-function updateTimer(autoSelect) {
-  const out = $('#timerResult');
-  if (!out) return;
-  const s = toMin(ans.B7_start);
-  const e = toMin(ans.B7_end);
-
-  if (s !== null && e !== null) {
-    let diff = e - s;
-    if (diff < 0) diff += 24 * 60;   // 日付をまたいだ場合
-    ans.B7_minutes = diff;
-    const cat = timeCategory(diff);
-    out.textContent = `所要時間：${diff}分（${cat}）`;
-    if (autoSelect && ans.B7 !== cat) {
-      ans.B7 = cat;
-      for (const r of $$('#evalForm input[name="B7"]')) r.checked = r.value === cat;
-      syncChoiceClasses();
-      clearError('B7');
-    }
-  } else if (s !== null) {
-    delete ans.B7_minutes;
-    let diff = toMin(nowHHMM()) - s;
-    if (diff < 0) diff += 24 * 60;
-    out.textContent = `開始から約${diff}分経過`;
-  } else {
-    delete ans.B7_minutes;
-    out.textContent = '開始と終了を入れると所要時間を自動で選びます';
-  }
-}
-
 /* ---------- 入力の受け取り ---------- */
 function afterChange(name) {
   syncChoiceClasses();
@@ -481,27 +426,16 @@ function onChange(e) {
     }
     ans[t.name] = boxes.filter(b => b.checked).map(b => b.value);
   }
+  justChanged = t.name;
   afterChange(t.name);
+  justChanged = null;
 }
 
 function onInput(e) {
   const t = e.target;
   if (t.type === 'radio' || t.type === 'checkbox' || !t.name) return;
   ans[t.name] = t.value;
-  if (t.name === 'B7_start' || t.name === 'B7_end') updateTimer(true);
   afterChange(t.name);
-}
-
-function onNowClick(e) {
-  const btn = e.target.closest('[data-now]');
-  if (!btn) return;
-  const key = btn.dataset.now;
-  const input = $('#' + key);
-  input.value = nowHHMM();
-  ans[key] = input.value;
-  updateTimer(true);
-  afterChange(key);
-  toast(key === 'B7_start' ? '開始時刻を記録しました' : '終了時刻を記録しました');
 }
 
 /* ---------- 下書き（入力途中の自動保存） ---------- */
@@ -516,14 +450,11 @@ function freshAnswers() {
 function buildRecord() {
   const data = {};
   for (const item of ITEMS) {
-    if (!isVisible(item) || BASE_KEYS.includes(item.id)) continue;
-    if (item.type === 'timer') {
-      for (const k of TIMER_KEYS) if (hasValue(ans[k])) data[k] = ans[k];
-      continue;
-    }
-    if (hasValue(ans[item.id])) data[item.id] = ans[item.id];
+    if (!isVisible(item)) continue;
     const ok = item.id + '_other';
-    if (item.otherText && includesOther(ans[item.id]) && hasValue(ans[ok])) data[ok] = ans[ok].trim();
+    if (item.otherText && includesOther(item, ans[item.id]) && hasValue(ans[ok])) data[ok] = ans[ok].trim();
+    if (BASE_KEYS.includes(item.id)) continue;   // 基本情報は data の外に保存
+    if (hasValue(ans[item.id])) data[item.id] = ans[item.id];
   }
   return {
     id: uuid(),
@@ -653,7 +584,7 @@ function renderHistory() {
 
     const card = el('div', { class: 'rec' });
     card.append(el('div', { class: 'rec-top' }, el('span', { class: 'rec-id' }, r.subject_id), badge));
-    card.append(el('div', { class: 'rec-meta' }, `${r.eval_date}　${r.meal}　評価者：${r.evaluator}`));
+    card.append(el('div', { class: 'rec-meta' }, `${r.eval_date}　${r.meal}${r.data.meal_other ? `（${r.data.meal_other}）` : ''}　評価者：${r.evaluator}`));
     card.append(el('div', { class: 'rec-meta' }, `A（自立度）：${r.data.A ?? '-'}　保存：${fmtDateTime(r.created_at)}`));
     box.append(card);
   }
@@ -680,9 +611,7 @@ async function onSync() {
 function dataColumns() {
   const cols = [];
   for (const item of ITEMS) {
-    if (BASE_KEYS.includes(item.id)) continue;
-    if (item.type === 'timer') { cols.push(...TIMER_KEYS); continue; }
-    cols.push(item.id);
+    if (!BASE_KEYS.includes(item.id)) cols.push(item.id);
     if (item.otherText) cols.push(item.id + '_other');
   }
   return cols;
@@ -800,7 +729,6 @@ function init() {
   const form = $('#evalForm');
   form.addEventListener('change', onChange);
   form.addEventListener('input', onInput);
-  form.addEventListener('click', onNowClick);
   form.addEventListener('submit', e => e.preventDefault());
 
   $('#saveBtn').addEventListener('click', onSave);
@@ -824,9 +752,6 @@ function init() {
     ans = freshAnswers();
   }
   setDomFromAns();
-
-  // 開始だけ入っているときの経過時間表示を更新
-  setInterval(() => { if (ans.B7_start && !ans.B7_end) updateTimer(false); }, 20000);
 
   // 電波が戻ったら未送信分を自動送信
   window.addEventListener('online', async () => {
