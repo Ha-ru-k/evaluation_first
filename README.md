@@ -5,8 +5,8 @@
 
 **公開ページ:** https://ha-ru-k.github.io/evaluation_first/
 
-<!-- ここに画面のスクリーンショットを1〜2枚入れる -->
-<!-- ![入力画面](docs/screenshot.png) -->
+<img width="929" height="408" alt="image" src="https://github.com/user-attachments/assets/4eb0b7b1-7e1e-4aeb-ad71-4e9e36dbb43d" />
+
 
 ---
 
